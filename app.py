@@ -1293,8 +1293,8 @@ if len(valid_vals) > 0:
             tick_fmt = ".3f"
 
 fig.update_layout(
-    # 長方形比例（A4 剪貼適用，寬約 2.5:1）
-    height=380,
+    # 扁長方形比例（A4 剪貼適用，寬約 4:1）
+    height=280,
     xaxis=dict(
         tickmode="array", tickvals=x_range, ticktext=labels,
         tickangle=-45, title="時間週期",
@@ -1324,7 +1324,7 @@ fig.update_layout(
         font=dict(size=9),
         itemwidth=30,
     ),
-    margin=dict(l=55, r=180, t=15, b=65),
+    margin=dict(l=55, r=180, t=10, b=55),
     plot_bgcolor="white",
 )
 st.plotly_chart(fig, use_container_width=True)
