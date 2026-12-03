@@ -188,7 +188,7 @@ def load_tcpi_monthly(df_raw: pd.DataFrame, header_row: int) -> pd.DataFrame:
     if "指標類別" not in out.columns:
         out["指標類別"] = ""
 
-    # 計算每月比率（分子/分母）
+    # 計算每月比率（分子/分母），並同時保留原始分子、分母欄位
     for m in sorted(num_cols.keys()):
         if m in den_cols:
             n = clean_numeric(df[num_cols[m]])
@@ -196,6 +196,8 @@ def load_tcpi_monthly(df_raw: pd.DataFrame, header_row: int) -> pd.DataFrame:
             with np.errstate(divide="ignore", invalid="ignore"):
                 r = np.where((d > 0) & d.notna(), n / d, np.nan)
             out[f"{m}月"] = r
+            out[f"{m}月分子"] = n.values
+            out[f"{m}月分母"] = d.values
 
     out["指標項目"] = out["指標項目"].astype(str).str.replace("\n", " ", regex=False).str.strip()
     out = out[out["指標項目"].notna() & (out["指標項目"] != "")]
@@ -758,23 +760,31 @@ elif uploaded:
                     sh = None
             file_settings.append((up, year_label, sh))
 
-    # 實際讀取
+    # 實際讀取（同時嘗試讀取同檔案內的「彙整」和「每月分子分母」兩個工作表）
+    tcpi_raw_data = {}  # {year_label: {"summary": df, "monthly": df_with_numerator_denominator}}
     for up, year_label, sh in file_settings:
         try:
             if up.name.lower().endswith(".csv"):
                 df_raw_u = pd.read_csv(up, header=None)
+                sheets_in_file = [sh]
             else:
+                xls = pd.ExcelFile(up)
+                sheets_in_file = xls.sheet_names
                 df_raw_u = pd.read_excel(up, sheet_name=sh, header=None)
         except Exception as e:
             st.error(f"讀取 {up.name} 失敗：{e}")
             continue
 
+        # 處理主選的工作表
         is_tcpi, kind, hr = detect_tcpi_format(df_raw_u)
+        main_df = None
         if is_tcpi:
-            tcpi_df_u = (load_tcpi_summary(df_raw_u, hr) if kind == "summary"
-                         else load_tcpi_monthly(df_raw_u, hr))
-            if tcpi_df_u is not None and not tcpi_df_u.empty:
-                tcpi_sources.append((year_label, tcpi_df_u, up.name))
+            main_df = (load_tcpi_summary(df_raw_u, hr) if kind == "summary"
+                       else load_tcpi_monthly(df_raw_u, hr))
+            if main_df is not None and not main_df.empty:
+                tcpi_sources.append((year_label, main_df, up.name))
+                tcpi_raw_data.setdefault(year_label, {})
+                tcpi_raw_data[year_label][kind] = main_df
         else:
             mode = "long"
             if up.name.lower().endswith(".csv"):
@@ -783,6 +793,25 @@ elif uploaded:
             else:
                 df_raw = pd.read_excel(up, sheet_name=sh)
             break
+
+        # 嘗試讀取同檔案內「另一種」工作表（補齊分子/分母或比率）
+        if is_tcpi and not up.name.lower().endswith(".csv") and sheets_in_file:
+            other_kind = "monthly" if kind == "summary" else "summary"
+            for other_sh in sheets_in_file:
+                if other_sh == sh:
+                    continue
+                try:
+                    df_other = pd.read_excel(up, sheet_name=other_sh, header=None)
+                    is_t_o, k_o, hr_o = detect_tcpi_format(df_other)
+                    if is_t_o and k_o == other_kind:
+                        other_df = (load_tcpi_summary(df_other, hr_o)
+                                    if k_o == "summary"
+                                    else load_tcpi_monthly(df_other, hr_o))
+                        if other_df is not None and not other_df.empty:
+                            tcpi_raw_data[year_label][k_o] = other_df
+                        break
+                except Exception:
+                    continue
 
     # 一行精簡摘要
     if tcpi_sources:
@@ -1298,6 +1327,85 @@ if len(valid_vals) > 0 and np.max(valid_vals) - np.min(valid_vals) < 1e-6:
 # 異常點清單
 # ---------------------------------------------------------------
 st.markdown("---")
+
+# --- 該指標逐月原始資料（分子/分母/結果） ---
+if mode == "tcpi" and tcpi_raw_data:
+    with st.expander("🔍 檢視該指標所有月份原始資料（分子 / 分母 / 結果）", expanded=False):
+        raw_rows = []
+        for year_label, tdf, _ in sorted(
+            tcpi_sources,
+            key=lambda x: int(x[0]) if str(x[0]).isdigit() else 9999
+        ):
+            # 從 tcpi_raw_data 取同年度的 summary（比率）與 monthly（分子分母）
+            year_data = tcpi_raw_data.get(year_label, {})
+            summary_df_y = year_data.get("summary")
+            monthly_df_y = year_data.get("monthly")
+
+            # 篩院區
+            def filter_area(d):
+                if d is None:
+                    return None
+                if selected_area and selected_area != "全部" and "院區" in d.columns:
+                    return d[d["院區"] == selected_area]
+                return d
+
+            summary_df_y = filter_area(summary_df_y)
+            monthly_df_y = filter_area(monthly_df_y)
+
+            # 找到該指標
+            row_sum = None
+            row_mon = None
+            if summary_df_y is not None:
+                m = summary_df_y[summary_df_y["指標項目"] == selected_indicator]
+                if not m.empty:
+                    row_sum = m.iloc[0]
+            if monthly_df_y is not None:
+                m = monthly_df_y[monthly_df_y["指標項目"] == selected_indicator]
+                if not m.empty:
+                    row_mon = m.iloc[0]
+
+            # 逐月組合資料
+            for mm in range(1, 13):
+                mkey = f"{mm}月"
+                num_v = (row_mon[f"{mm}月分子"] if row_mon is not None
+                                                   and f"{mm}月分子" in row_mon.index
+                         else None)
+                den_v = (row_mon[f"{mm}月分母"] if row_mon is not None
+                                                   and f"{mm}月分母" in row_mon.index
+                         else None)
+                ratio_v = None
+                if row_sum is not None and mkey in row_sum.index:
+                    ratio_v = row_sum[mkey]
+                elif row_mon is not None and mkey in row_mon.index:
+                    ratio_v = row_mon[mkey]
+                raw_rows.append({
+                    "年度": year_label,
+                    "月份": mkey,
+                    "分子": num_v if pd.notna(num_v) else "—",
+                    "分母": den_v if pd.notna(den_v) else "—",
+                    "結果": (round(float(ratio_v) * (100 if show_as_percent else 1), 2)
+                             if pd.notna(ratio_v) else "—"),
+                })
+
+        raw_df = pd.DataFrame(raw_rows)
+        # 格式化
+        for c in ["分子", "分母"]:
+            raw_df[c] = raw_df[c].apply(
+                lambda v: int(v) if isinstance(v, (int, float)) and pd.notna(v)
+                                and float(v).is_integer() else v)
+        if show_as_percent:
+            raw_df = raw_df.rename(columns={"結果": "結果 (%)"})
+        st.dataframe(raw_df, use_container_width=True, hide_index=True, height=360)
+
+        # 下載按鈕
+        csv_data = raw_df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            "⬇️ 下載此指標逐月原始資料（CSV）",
+            data=csv_data,
+            file_name=f"原始資料_{re.sub(r'[\\\\/:*?\"<>|]+', '_', str(selected_group))[:40]}.csv",
+            mime="text/csv",
+        )
+
 st.header("🚨 異常點清單")
 anom_df = merge_anomalies(anomalies, labels)
 if anom_df.empty:
