@@ -129,12 +129,14 @@ def load_tcpi_summary(df_raw: pd.DataFrame, header_row: int) -> pd.DataFrame:
     col_th = next((c for c in df.columns if "閾值" in c), None)
     col_area = next((c for c in df.columns if str(c).strip() == "院區"), None)
     col_freq = next((c for c in df.columns if "監測頻率" in c or "監測\n頻率" in c), None)
+    col_num_def = next((c for c in df.columns if "分子定義" in str(c)), None)
+    col_den_def = next((c for c in df.columns if "分母定義" in str(c)), None)
     month_cols = [c for c in df.columns if re.match(r"^\d{1,2}月$", str(c).strip())]
 
     if col_name is None or not month_cols:
         return None
 
-    keep = [col_area, col_cat, col_name, col_freq, col_th] + month_cols
+    keep = [col_area, col_cat, col_name, col_num_def, col_den_def, col_freq, col_th] + month_cols
     keep = [c for c in keep if c is not None]
     out = df[keep].copy()
     rename_map = {col_name: "指標項目"}
@@ -142,6 +144,8 @@ def load_tcpi_summary(df_raw: pd.DataFrame, header_row: int) -> pd.DataFrame:
     if col_th: rename_map[col_th] = "閾值"
     if col_area: rename_map[col_area] = "院區"
     if col_freq: rename_map[col_freq] = "監測頻率"
+    if col_num_def: rename_map[col_num_def] = "分子定義"
+    if col_den_def: rename_map[col_den_def] = "分母定義"
     out = out.rename(columns=rename_map)
     out = out[out["指標項目"].notna() & (out["指標項目"].astype(str).str.strip() != "")]
     out["指標項目"] = out["指標項目"].astype(str).str.replace("\n", " ", regex=False).str.strip()
@@ -162,6 +166,8 @@ def load_tcpi_monthly(df_raw: pd.DataFrame, header_row: int) -> pd.DataFrame:
     col_cat = next((c for c in df.columns if "指標類別" in c or "指標\n類別" in c), None)
     col_area = next((c for c in df.columns if str(c).strip() == "院區"), None)
     col_freq = next((c for c in df.columns if "監測頻率" in c or "監測\n頻率" in c), None)
+    col_num_def = next((c for c in df.columns if "分子定義" in str(c)), None)
+    col_den_def = next((c for c in df.columns if "分母定義" in str(c)), None)
     if col_name is None:
         return None
 
@@ -178,12 +184,14 @@ def load_tcpi_monthly(df_raw: pd.DataFrame, header_row: int) -> pd.DataFrame:
     if not num_cols or not den_cols:
         return None
 
-    base_cols = [c for c in [col_area, col_cat, col_name, col_freq] if c is not None]
+    base_cols = [c for c in [col_area, col_cat, col_name, col_num_def, col_den_def, col_freq] if c is not None]
     out = df[base_cols].copy()
     rename_map = {col_name: "指標項目"}
     if col_cat: rename_map[col_cat] = "指標類別"
     if col_area: rename_map[col_area] = "院區"
     if col_freq: rename_map[col_freq] = "監測頻率"
+    if col_num_def: rename_map[col_num_def] = "分子定義"
+    if col_den_def: rename_map[col_den_def] = "分母定義"
     out = out.rename(columns=rename_map)
     if "指標類別" not in out.columns:
         out["指標類別"] = ""
@@ -1285,10 +1293,13 @@ if len(valid_vals) > 0:
             tick_fmt = ".3f"
 
 fig.update_layout(
-    height=620,
+    # 長方形比例（A4 剪貼適用，寬約 2.5:1）
+    height=380,
     xaxis=dict(
         tickmode="array", tickvals=x_range, ticktext=labels,
         tickangle=-45, title="時間週期",
+        title_font=dict(size=12),
+        tickfont=dict(size=10),
     ),
     yaxis=dict(
         title="指標值 (%)" if is_pct_scale else "指標值",
@@ -1298,9 +1309,11 @@ fig.update_layout(
         tickmode="auto",
         nticks=nticks_auto,
         tickformat=tick_fmt,
+        title_font=dict(size=12),
+        tickfont=dict(size=10),
     ),
     hovermode="closest",
-    # 圖例移到圖外右側，直式排列，避免遮擋圖面
+    # 圖例移到圖外右側（較小字體，省空間）
     legend=dict(
         orientation="v",
         yanchor="top", y=1.0,
@@ -1308,9 +1321,10 @@ fig.update_layout(
         bgcolor="rgba(255,255,255,0.9)",
         bordercolor="#e2e8f0",
         borderwidth=1,
-        font=dict(size=11),
+        font=dict(size=9),
+        itemwidth=30,
     ),
-    margin=dict(l=50, r=220, t=20, b=90),
+    margin=dict(l=55, r=180, t=15, b=65),
     plot_bgcolor="white",
 )
 st.plotly_chart(fig, use_container_width=True)
