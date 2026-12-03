@@ -1328,20 +1328,24 @@ if len(valid_vals) > 0 and np.max(valid_vals) - np.min(valid_vals) < 1e-6:
 # ---------------------------------------------------------------
 st.markdown("---")
 
-# --- 該指標逐月原始資料（分子/分母/結果） ---
+# --- 該指標逐月原始資料（橫式：月份為欄，分子/分母/結果為列） ---
 if mode == "tcpi" and tcpi_raw_data:
     with st.expander("🔍 檢視該指標所有月份原始資料（分子 / 分母 / 結果）", expanded=False):
-        raw_rows = []
+
+        # 收集每月資料 → month_cols = ["11401", "11402", ..., "11512"]
+        month_cols = []
+        numerators = {}
+        denominators = {}
+        results = {}
+
         for year_label, tdf, _ in sorted(
             tcpi_sources,
             key=lambda x: int(x[0]) if str(x[0]).isdigit() else 9999
         ):
-            # 從 tcpi_raw_data 取同年度的 summary（比率）與 monthly（分子分母）
             year_data = tcpi_raw_data.get(year_label, {})
             summary_df_y = year_data.get("summary")
             monthly_df_y = year_data.get("monthly")
 
-            # 篩院區
             def filter_area(d):
                 if d is None:
                     return None
@@ -1352,21 +1356,21 @@ if mode == "tcpi" and tcpi_raw_data:
             summary_df_y = filter_area(summary_df_y)
             monthly_df_y = filter_area(monthly_df_y)
 
-            # 找到該指標
             row_sum = None
             row_mon = None
             if summary_df_y is not None:
-                m = summary_df_y[summary_df_y["指標項目"] == selected_indicator]
-                if not m.empty:
-                    row_sum = m.iloc[0]
+                mm_ = summary_df_y[summary_df_y["指標項目"] == selected_indicator]
+                if not mm_.empty:
+                    row_sum = mm_.iloc[0]
             if monthly_df_y is not None:
-                m = monthly_df_y[monthly_df_y["指標項目"] == selected_indicator]
-                if not m.empty:
-                    row_mon = m.iloc[0]
+                mm_ = monthly_df_y[monthly_df_y["指標項目"] == selected_indicator]
+                if not mm_.empty:
+                    row_mon = mm_.iloc[0]
 
-            # 逐月組合資料
             for mm in range(1, 13):
-                mkey = f"{mm}月"
+                col_name = f"{year_label}{mm:02d}"  # 11401、11402...
+                month_cols.append(col_name)
+
                 num_v = (row_mon[f"{mm}月分子"] if row_mon is not None
                                                    and f"{mm}月分子" in row_mon.index
                          else None)
@@ -1374,31 +1378,66 @@ if mode == "tcpi" and tcpi_raw_data:
                                                    and f"{mm}月分母" in row_mon.index
                          else None)
                 ratio_v = None
+                mkey = f"{mm}月"
                 if row_sum is not None and mkey in row_sum.index:
                     ratio_v = row_sum[mkey]
                 elif row_mon is not None and mkey in row_mon.index:
                     ratio_v = row_mon[mkey]
-                raw_rows.append({
-                    "年度": year_label,
-                    "月份": mkey,
-                    "分子": num_v if pd.notna(num_v) else "—",
-                    "分母": den_v if pd.notna(den_v) else "—",
-                    "結果": (round(float(ratio_v) * (100 if show_as_percent else 1), 2)
-                             if pd.notna(ratio_v) else "—"),
-                })
 
-        raw_df = pd.DataFrame(raw_rows)
-        # 格式化
-        for c in ["分子", "分母"]:
-            raw_df[c] = raw_df[c].apply(
-                lambda v: int(v) if isinstance(v, (int, float)) and pd.notna(v)
-                                and float(v).is_integer() else v)
-        if show_as_percent:
-            raw_df = raw_df.rename(columns={"結果": "結果 (%)"})
-        st.dataframe(raw_df, use_container_width=True, hide_index=True, height=360)
+                numerators[col_name] = (int(num_v) if pd.notna(num_v)
+                                        and float(num_v).is_integer() else num_v)
+                denominators[col_name] = (int(den_v) if pd.notna(den_v)
+                                          and float(den_v).is_integer() else den_v)
+                if pd.notna(ratio_v):
+                    results[col_name] = round(float(ratio_v) * (100 if show_as_percent else 1), 2)
+                else:
+                    results[col_name] = None
+
+        # 合計欄位
+        num_total = sum(v for v in numerators.values() if pd.notna(v) and isinstance(v, (int, float)))
+        den_total = sum(v for v in denominators.values() if pd.notna(v) and isinstance(v, (int, float)))
+        result_total = (round(num_total / den_total * (100 if show_as_percent else 1), 2)
+                        if den_total else None)
+
+        # 取得分子/分母定義（從彙整表 or 每月表的欄位）
+        numerator_name = "分子"
+        denominator_name = "分母"
+        result_name = f"執行率 ({'%' if show_as_percent else '比率'})"
+        for yl, yd in tcpi_raw_data.items():
+            for kind_, df_ in yd.items():
+                if df_ is not None and "分子定義" in df_.columns:
+                    m_ = df_[df_["指標項目"] == selected_indicator]
+                    if not m_.empty:
+                        nn = m_.iloc[0].get("分子定義")
+                        dd = m_.iloc[0].get("分母定義")
+                        if pd.notna(nn) and str(nn).strip() not in ("", "-"):
+                            numerator_name = str(nn).replace("\n", " ").strip()
+                        if pd.notna(dd) and str(dd).strip() not in ("", "-"):
+                            denominator_name = str(dd).replace("\n", " ").strip()
+                        break
+            if numerator_name != "分子":
+                break
+
+        # 組橫式表格
+        display_row_num = {"年/月": numerator_name}
+        display_row_den = {"年/月": denominator_name}
+        display_row_res = {"年/月": result_name}
+        for c in month_cols:
+            display_row_num[c] = (numerators[c] if numerators[c] is not None
+                                  and pd.notna(numerators[c]) else "—")
+            display_row_den[c] = (denominators[c] if denominators[c] is not None
+                                  and pd.notna(denominators[c]) else "—")
+            display_row_res[c] = (results[c] if results[c] is not None else "—")
+
+        display_row_num["合計"] = int(num_total) if num_total == int(num_total) else num_total
+        display_row_den["合計"] = int(den_total) if den_total == int(den_total) else den_total
+        display_row_res["合計"] = result_total if result_total is not None else "—"
+
+        raw_df_h = pd.DataFrame([display_row_num, display_row_den, display_row_res])
+        st.dataframe(raw_df_h, use_container_width=True, hide_index=True, height=160)
 
         # 下載按鈕
-        csv_data = raw_df.to_csv(index=False).encode("utf-8-sig")
+        csv_data = raw_df_h.to_csv(index=False).encode("utf-8-sig")
         st.download_button(
             "⬇️ 下載此指標逐月原始資料（CSV）",
             data=csv_data,
